@@ -166,3 +166,105 @@
 (define-read-only (get-contract-balance)
   (stx-get-balance (as-contract tx-sender))
 )
+
+
+(define-map player-stats principal {
+  tournaments-played: uint,
+  tournaments-won: uint,
+  total-earnings: uint,
+  total-entry-fees-paid: uint,
+  best-tournament-size: uint
+})
+
+(define-data-var leaderboard-players (list 100 principal) (list))
+
+(define-private (update-player-stats-on-registration (player principal) (entry-fee uint))
+  (let ((current-stats (default-to {tournaments-played: u0, tournaments-won: u0, total-earnings: u0, total-entry-fees-paid: u0, best-tournament-size: u0} 
+                                   (map-get? player-stats player))))
+    (map-set player-stats player (merge current-stats {
+      tournaments-played: (+ (get tournaments-played current-stats) u1),
+      total-entry-fees-paid: (+ (get total-entry-fees-paid current-stats) entry-fee)
+    }))
+    (update-leaderboard-list player)
+  )
+)
+
+(define-private (update-player-stats-on-win (winner principal) (earnings uint) (tournament-size uint))
+  (let ((current-stats (default-to {tournaments-played: u0, tournaments-won: u0, total-earnings: u0, total-entry-fees-paid: u0, best-tournament-size: u0} 
+                                   (map-get? player-stats winner))))
+    (map-set player-stats winner (merge current-stats {
+      tournaments-won: (+ (get tournaments-won current-stats) u1),
+      total-earnings: (+ (get total-earnings current-stats) earnings),
+      best-tournament-size: (if (> tournament-size (get best-tournament-size current-stats)) tournament-size (get best-tournament-size current-stats))
+    }))
+  )
+)
+
+(define-private (update-leaderboard-list (player principal))
+  (let ((current-list (var-get leaderboard-players)))
+    (if (is-none (index-of current-list player))
+      (match (as-max-len? (append current-list player) u100)
+        new-list (var-set leaderboard-players new-list)
+        false)
+      true
+    )
+  )
+)
+
+(define-public (update-stats-on-tournament-join (player principal) (entry-fee uint))
+  (begin
+    (update-player-stats-on-registration player entry-fee)
+    (ok true)
+  )
+)
+
+(define-public (update-stats-on-tournament-win (winner principal) (earnings uint) (tournament-size uint))
+  (begin
+    (update-player-stats-on-win winner earnings tournament-size)
+    (ok true)
+  )
+)
+
+(define-read-only (get-player-stats (player principal))
+  (map-get? player-stats player)
+)
+
+(define-read-only (get-player-win-rate (player principal))
+  (match (map-get? player-stats player)
+    stats (if (> (get tournaments-played stats) u0)
+            (some (/ (* (get tournaments-won stats) u10000) (get tournaments-played stats)))
+            (some u0))
+    none
+  )
+)
+
+(define-read-only (get-player-profit (player principal))
+  (match (map-get? player-stats player)
+    stats (some (- (get total-earnings stats) (get total-entry-fees-paid stats)))
+    none
+  )
+)
+
+(define-read-only (get-leaderboard-by-wins)
+  (let ((players-list (var-get leaderboard-players)))
+    (map get-player-with-wins players-list)
+  )
+)
+
+(define-read-only (get-leaderboard-by-earnings)
+  (let ((players-list (var-get leaderboard-players)))
+    (map get-player-with-earnings players-list)
+  )
+)
+
+(define-private (get-player-with-wins (player principal))
+  (let ((stats (default-to {tournaments-played: u0, tournaments-won: u0, total-earnings: u0, total-entry-fees-paid: u0, best-tournament-size: u0} (map-get? player-stats player))))
+    {player: player, wins: (get tournaments-won stats)}
+  )
+)
+
+(define-private (get-player-with-earnings (player principal))
+  (let ((stats (default-to {tournaments-played: u0, tournaments-won: u0, total-earnings: u0, total-entry-fees-paid: u0, best-tournament-size: u0} (map-get? player-stats player))))
+    {player: player, earnings: (get total-earnings stats)}
+  )
+)
