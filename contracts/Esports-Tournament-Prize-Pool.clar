@@ -8,6 +8,9 @@
 (define-constant err-tournament-full (err u106))
 (define-constant err-registration-closed (err u107))
 
+(define-constant err-invalid-amount (err u108))
+(define-constant err-sponsorship-closed (err u109))
+
 (define-data-var tournament-counter uint u0)
 
 (define-map tournaments uint {
@@ -266,5 +269,66 @@
 (define-private (get-player-with-earnings (player principal))
   (let ((stats (default-to {tournaments-played: u0, tournaments-won: u0, total-earnings: u0, total-entry-fees-paid: u0, best-tournament-size: u0} (map-get? player-stats player))))
     {player: player, earnings: (get total-earnings stats)}
+  )
+)
+
+(define-map tournament-sponsors {tournament-id: uint, sponsor: principal} uint)
+(define-map tournament-sponsor-list uint (list 50 principal))
+(define-map tournament-total-sponsorship uint uint)
+
+(define-public (sponsor-tournament (tournament-id uint) (amount uint))
+  (let ((tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+        (current-sponsorship (default-to u0 (map-get? tournament-sponsors {tournament-id: tournament-id, sponsor: tx-sender})))
+        (sponsor-list (default-to (list) (map-get? tournament-sponsor-list tournament-id)))
+        (total-sponsored (default-to u0 (map-get? tournament-total-sponsorship tournament-id))))
+    
+    (asserts! (> amount u0) err-invalid-amount)
+    (asserts! (or (is-eq (get status tournament) "registration") (is-eq (get status tournament) "active")) err-sponsorship-closed)
+    
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    
+    (map-set tournament-sponsors {tournament-id: tournament-id, sponsor: tx-sender} (+ current-sponsorship amount))
+    
+    (if (is-eq current-sponsorship u0)
+      (match (as-max-len? (append sponsor-list tx-sender) u50)
+        new-list (map-set tournament-sponsor-list tournament-id new-list)
+        false)
+      true
+    )
+    
+    (map-set tournament-total-sponsorship tournament-id (+ total-sponsored amount))
+    
+    (map-set tournaments tournament-id (merge tournament {
+      prize-pool: (+ (get prize-pool tournament) amount)
+    }))
+    
+    (ok amount)
+  )
+)
+
+(define-read-only (get-tournament-sponsorship (tournament-id uint))
+  (default-to u0 (map-get? tournament-total-sponsorship tournament-id))
+)
+
+(define-read-only (get-sponsor-contribution (tournament-id uint) (sponsor principal))
+  (default-to u0 (map-get? tournament-sponsors {tournament-id: tournament-id, sponsor: sponsor}))
+)
+
+(define-read-only (get-tournament-sponsors (tournament-id uint))
+  (default-to (list) (map-get? tournament-sponsor-list tournament-id))
+)
+
+(define-read-only (get-top-sponsor (tournament-id uint))
+  (let ((sponsor-list (get-tournament-sponsors tournament-id)))
+    (fold find-highest-sponsor sponsor-list {sponsor: none, amount: u0})
+  )
+)
+
+(define-private (find-highest-sponsor (sponsor principal) (current-max {sponsor: (optional principal), amount: uint}))
+  (let ((contribution (get-sponsor-contribution (get amount current-max) sponsor)))
+    (if (> contribution (get amount current-max))
+      {sponsor: (some sponsor), amount: contribution}
+      current-max
+    )
   )
 )
